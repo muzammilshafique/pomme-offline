@@ -4,12 +4,12 @@
 ; usage: iscc /DAppVersion=<x.y.z> /DBundle=<bundle-dir> /DOutDir=<out-dir> /DOutName=<name> pomme.iss
 
 [Setup]
-AppId={{22F91093-7D94-4FA4-9045-1F5CBA3D82D5}
-AppName=Pomme
+AppId={{7B4E62D1-3F9A-4D8E-9C12-8A45B7E91F03}
+AppName=Pomme Offline
 AppVersion={#AppVersion}
-AppPublisher=PommeMC
-AppPublisherURL=https://github.com/PommeMC/Client
-DefaultDirName={localappdata}\Programs\Pomme
+AppPublisher=Pomme Offline (Downstream of PommeMC)
+AppPublisherURL=https://github.com/muzammilshafique/pomme-offline
+DefaultDirName={localappdata}\Programs\PommeOffline
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -36,13 +36,16 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#Bundle}\*"; DestDir: "{app}"; Flags: ignoreversion
 ; OpenAL Soft's licence and notice, out of the game's folder.
 Source: "..\..\pomme-client\third-party\OpenAL-Soft-*.txt"; DestDir: "{app}\uninstall"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}\uninstall"; Flags: ignoreversion
+Source: "..\..\LICENSE-AGPL-3.0"; DestDir: "{app}\uninstall"; Flags: ignoreversion
+Source: "..\..\THIRD_PARTY_LICENSES.md"; DestDir: "{app}\uninstall"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Pomme"; Filename: "{app}\pomme-client.exe"
-Name: "{autodesktop}\Pomme"; Filename: "{app}\pomme-client.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Pomme Offline"; Filename: "{app}\pomme-client.exe"
+Name: "{autodesktop}\Pomme Offline"; Filename: "{app}\pomme-client.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\pomme-client.exe"; Description: "{cm:LaunchProgram,Pomme}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\pomme-client.exe"; Description: "{cm:LaunchProgram,Pomme Offline}"; Flags: nowait postinstall skipifsilent
 
 ; What the updater, the unpacked natives and releases from before OpenAL was
 ; embedded leave behind; the rest of the data folder (%LOCALAPPDATA%\Pomme)

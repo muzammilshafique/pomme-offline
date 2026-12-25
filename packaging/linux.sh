@@ -27,9 +27,12 @@ fetch "$tool_url" "$stage/appimagetool" "$tool_sha"
 fetch "$runtime_url" "$stage/runtime" "$runtime_sha"
 chmod +x "$stage/appimagetool"
 
-appdir="$stage/Pomme.AppDir"
-mkdir -p "$appdir/usr/bin" "$(dirname "$out")"
+appdir="$stage/PommeOffline.AppDir"
+mkdir -p "$appdir/usr/bin" "$appdir/usr/share/licenses/pomme-offline" "$(dirname "$out")"
 cp "$bundle"/* "$appdir/usr/bin/"
+for lic in LICENSE LICENSE-AGPL-3.0 THIRD_PARTY_LICENSES.md; do
+  [ -f "$here/../$lic" ] && cp "$here/../$lic" "$appdir/usr/share/licenses/pomme-offline/"
+done
 cp "$here/linux/pomme.desktop" "$appdir/"
 cp "$here/../pomme-client/assets/icon.png" "$appdir/pomme.png"
 ln -s usr/bin/pomme-client "$appdir/AppRun"

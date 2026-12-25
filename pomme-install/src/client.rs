@@ -12,7 +12,7 @@ use crate::{Progress, get};
 
 /// Newest first; listed rather than `/releases/latest`, which held the
 /// launcher's releases before the client's.
-const RELEASES_URL: &str = "https://api.github.com/repos/PommeMC/Client/releases?per_page=30";
+const RELEASES_URL: Option<&str> = option_env!("POMME_UPDATES_URL");
 const RELEASE_PREFIX: &str = "client-v";
 const NIGHTLY_PREFIX: &str = "nightly-";
 /// The tag of the one release each nightly build replaces.
@@ -120,7 +120,10 @@ pub fn is_newer(ours: &str, theirs: &str) -> bool {
 }
 
 pub async fn latest_release(http: &reqwest::Client, channel: Channel) -> Result<Release, String> {
-    let releases: Vec<Release> = get(http, RELEASES_URL)
+    let Some(url) = RELEASES_URL else {
+        return Err("Upstream auto-updates are disabled in Pomme Offline".to_owned());
+    };
+    let releases: Vec<Release> = get(http, url)
         .await?
         .json()
         .await
@@ -227,6 +230,17 @@ fn checksum_for(sums: &str, asset: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn upstream_auto_updates_are_disabled_by_default() {
+        let http = reqwest::Client::new();
+        let err = latest_release(&http, Channel::Stable).await.err();
+        assert!(
+            err.as_deref()
+                .is_some_and(|msg| msg.contains("disabled in Pomme Offline")),
+            "unexpected result: {err:?}"
+        );
+    }
 
     #[test]
     fn newer_compares_the_release_core() {

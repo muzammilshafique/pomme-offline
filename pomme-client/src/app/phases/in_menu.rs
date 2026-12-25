@@ -195,11 +195,15 @@ pub fn update_menu(
             if account.is_none() {
                 core.menu.forget_account(&core.user.uuid);
             }
+            core.menu
+                .set_microsoft_signed_in(account.is_some(), &core.input.key_bindings);
             core.user = match &account {
                 Some(account) => crate::user::UserData::from_account(account),
-                None => {
-                    crate::user::UserData::from_args(Some(core.user.username.clone()), None, None)
-                }
+                None => crate::user::UserData::from_args(
+                    core.menu.preferred_offline_username(),
+                    None,
+                    None,
+                ),
             };
             core.menu.set_account(
                 core.user.username.clone(),
@@ -223,6 +227,19 @@ pub fn update_menu(
             {
                 return quick_play(core, play);
             }
+        }
+        MenuAction::OfflineUsername(username) => {
+            core.menu
+                .save_offline_username(username.clone(), &core.input.key_bindings);
+            core.user = crate::user::UserData::from_args(Some(username), None, None);
+            core.menu.set_account(
+                core.user.username.clone(),
+                None,
+                &core.input.key_bindings,
+            );
+            gfx.renderer
+                .load_player_skin(&core.user, core.resources(), &core.tokio_rt);
+            core.menu.set_player_face(None);
         }
         MenuAction::Quit => {
             return MenuUpdateResult::Quit;

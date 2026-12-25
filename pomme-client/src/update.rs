@@ -20,19 +20,25 @@ const REPLACED: &str = "old";
 /// Offline, the check gives up this soon rather than hold the menu back.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// This build's version for display, or "dev" for one that wasn't published.
+/// This build's version for display, marked `-offline` for downstream builds.
 pub fn version() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
     VERSION.get_or_init(|| {
-        RELEASE
-            .and_then(client::Build::parse)
-            .map_or_else(|| "dev".to_owned(), |build| build.to_string())
+        RELEASE.and_then(client::Build::parse).map_or_else(
+            || "dev-offline".to_owned(),
+            |build| format!("{build}-offline"),
+        )
     })
 }
 
-/// Whether this launch checks for a newer build: only a published one's.
+/// Whether this launch checks for a newer build: disabled unless an explicit
+/// downstream `POMME_UPDATES_URL` was compiled in, preventing upstream
+/// releases from ever overwriting the downstream client.
 pub fn enabled(args: &crate::LaunchArgs) -> bool {
-    RELEASE.is_some() && cfg!(not(mobile)) && wanted(args)
+    RELEASE.is_some()
+        && option_env!("POMME_UPDATES_URL").is_some()
+        && cfg!(not(mobile))
+        && wanted(args)
 }
 
 /// Whether `args` leave the update on. Not when the old launcher started the
@@ -175,6 +181,13 @@ mod tests {
     use std::io::Write;
 
     use super::*;
+
+    #[test]
+    fn downstream_builds_never_auto_update_from_upstream() {
+        let args = crate::LaunchArgs::from_words("").unwrap();
+        assert!(!enabled(&args));
+        assert!(version().ends_with("-offline"));
+    }
 
     #[test]
     fn a_launch_can_turn_the_update_off() {

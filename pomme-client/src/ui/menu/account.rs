@@ -49,7 +49,31 @@ impl SignInProgress {
 impl MainMenu {
     pub(super) fn open_account(&mut self, key_bindings: &KeyBindings) {
         self.cancel_sign_in();
+        if self.access_token.is_none() {
+            self.offline_name_field
+                .set_value(&self.username, f32::INFINITY, &|_| 0.0);
+        }
         self.set_screen(Screen::Account, key_bindings);
+    }
+
+    pub(super) fn take_completed_sign_in(
+        &mut self,
+        key_bindings: &KeyBindings,
+    ) -> Option<MenuAction> {
+        if !matches!(*self.sign_in.read(), SignIn::Done { .. }) {
+            return None;
+        }
+        let SignIn::Done { account, by_player } = std::mem::take(&mut *self.sign_in.write()) else {
+            unreachable!()
+        };
+        self.sign_in_task = None;
+        if matches!(self.screen, Screen::Account) {
+            self.set_screen(Screen::Main, key_bindings);
+        }
+        Some(MenuAction::Account {
+            account: Some(account),
+            by_player,
+        })
     }
 
     fn start_sign_in(&mut self) {
@@ -138,6 +162,7 @@ impl MainMenu {
         screen_w: f32,
         screen_h: f32,
         input: &MenuInput,
+        text_width_fn: &dyn Fn(&str, f32) -> f32,
         key_bindings: &KeyBindings,
     ) -> MainMenuResult {
         let gated = self.account_gated();
@@ -146,20 +171,15 @@ impl MainMenu {
             self.close_account(key_bindings);
             return empty_result();
         }
-        if matches!(*self.sign_in.read(), SignIn::Done { .. }) {
-            let SignIn::Done { account, by_player } = std::mem::take(&mut *self.sign_in.write())
-            else {
-                unreachable!()
-            };
-            self.sign_in_task = None;
-            self.set_screen(Screen::Main, key_bindings);
+        if let Some(action) = self.take_completed_sign_in(key_bindings) {
             let mut result = empty_result();
-            result.action = MenuAction::Account {
-                account: Some(account),
-                by_player,
-            };
+            result.action = action;
             return result;
         }
+
+        let show_offline_field = !gated
+            && self.access_token.is_none()
+            && matches!(*self.sign_in.read(), SignIn::Idle | SignIn::Failed(_));
 
         let (lines, code, buttons): (Vec<String>, Option<String>, Vec<&str>) =
             match (&self.access_token, &*self.sign_in.read()) {
@@ -177,9 +197,13 @@ impl MainMenu {
                     vec!["Sign In", leave],
                 ),
                 (None, SignIn::Idle) => (
-                    vec!["Sign in with a Microsoft account to join online servers.".into()],
+                    vec![
+                        format!("Playing offline as {}", self.username),
+                        "Set a local username below, or sign in with Microsoft for online servers."
+                            .into(),
+                    ],
                     None,
-                    vec!["Sign In", leave],
+                    vec!["Set Username", "Sign In", leave],
                 ),
                 (None, SignIn::Requesting) => {
                     (vec!["Contacting Microsoft...".into()], None, vec!["Cancel"])
@@ -206,11 +230,16 @@ impl MainMenu {
                         vec!["Open Link", "Copy Code", "Cancel"]
                     },
                 ),
-                (None, SignIn::Failed(reason)) => (
-                    vec!["Sign-in failed:".into(), reason.clone()],
-                    None,
-                    vec!["Try Again", leave],
-                ),
+                (None, SignIn::Failed(reason)) => {
+                    let mut msg = vec!["Sign-in failed:".into(), reason.clone()];
+                    let btns = if show_offline_field {
+                        msg.insert(0, format!("Playing offline as {}", self.username));
+                        vec!["Set Username", "Try Again", leave]
+                    } else {
+                        vec!["Try Again", leave]
+                    };
+                    (msg, None, btns)
+                }
                 (None, SignIn::Done { .. }) => unreachable!("handled above"),
             };
 
@@ -218,6 +247,7 @@ impl MainMenu {
         let fs = common::FONT_SIZE * gs;
         let code_fs = fs * CODE_SCALE;
         let btn_h = common::BTN_H * gs;
+        let field_h = FIELD_H * gs;
         let gap = BTN_GAP * gs;
         let n = buttons.len() as f32;
         // Narrower than usual where the row wouldn't fit the window.
@@ -225,7 +255,13 @@ impl MainMenu {
         let spacing = 8.0 * gs;
         let cx = common::gui_half_width(screen_w, gs);
         let code_h = code.as_ref().map_or(0.0, |_| code_fs + spacing);
-        let column_h = (fs + spacing) * lines.len() as f32 + code_h + 2.0 * spacing + btn_h;
+        let offline_h = if show_offline_field {
+            field_h + spacing
+        } else {
+            0.0
+        };
+        let column_h =
+            (fs + spacing) * lines.len() as f32 + code_h + offline_h + 2.0 * spacing + btn_h;
         let mut y = common::gui_centered(screen_h, column_h / gs, gs);
 
         let mut elements = vec![MenuElement::BlurBackground];
@@ -252,14 +288,52 @@ impl MainMenu {
             });
             y += code_fs + spacing;
         }
+
+        let mut enter_submit_offline = false;
+        if show_offline_field {
+            let field_w = (FORM_W * gs).min(screen_w - 2.0 * gap);
+            let field_x = common::gui_centered(screen_w, field_w / gs, gs);
+            if input.clicked {
+                if common::hit_test(input.cursor, [field_x, y, field_w, field_h]) {
+                    self.focus = None;
+                } else if self.focused_field == Some(0) {
+                    self.focused_field = None;
+                    self.offline_name_field.set_focused(false);
+                }
+            }
+            self.text_field(
+                &mut elements,
+                TextTarget::OfflineName,
+                0,
+                input,
+                field_x,
+                y,
+                field_w,
+                field_h,
+                fs,
+                gs,
+                text_width_fn,
+            );
+            enter_submit_offline = self.focused_field == Some(0)
+                && input.enter
+                && super::is_valid_offline_username(self.offline_name_field.value());
+            y += field_h + spacing;
+        }
         y += 2.0 * spacing;
 
-        self.focus_advance(input);
+        let valid_offline = super::is_valid_offline_username(self.offline_name_field.value());
+        if self.focused_field.is_none() {
+            self.focus_advance(input);
+        }
         let mut ctx = self.make_focus_ctx(input);
+        if self.focused_field.is_some() {
+            ctx.activate = false;
+        }
         let mut pressed = None;
         let row_x = common::gui_centered(screen_w, (n * btn_w + (n - 1.0) * gap) / gs, gs);
         for (i, label) in buttons.into_iter().enumerate() {
             let x = row_x + (i as f32) * (btn_w + gap);
+            let active = label != "Set Username" || valid_offline;
             if push_button_f(
                 &mut elements,
                 &mut ctx,
@@ -272,15 +346,25 @@ impl MainMenu {
                 btn_h,
                 gs,
                 label,
-                true,
+                active,
             ) {
                 pressed = Some(label);
             }
         }
         self.finish_focus(&ctx);
+        if enter_submit_offline {
+            pressed = Some("Set Username");
+        }
 
         let mut action = MenuAction::None;
         match pressed {
+            Some("Set Username") if valid_offline => {
+                let name = self.offline_name_field.value().trim().to_owned();
+                self.save_offline_username(name.clone(), key_bindings);
+                self.username = name.clone();
+                self.close_account(key_bindings);
+                action = MenuAction::OfflineUsername(name);
+            }
             Some("Sign In" | "Try Again") => self.start_sign_in(),
             Some("Open Again") => {
                 if let SignIn::Browser(url) = &*self.sign_in.read() {
@@ -414,5 +498,34 @@ mod tests {
         menu.set_screen(Screen::Main, &key_bindings);
         menu.set_account("Tester".into(), None, &key_bindings);
         assert!(matches!(menu.screen, Screen::Account));
+    }
+
+    #[test]
+    fn offline_username_can_be_saved_from_the_account_screen() {
+        let dir =
+            std::env::temp_dir().join(format!("pomme-offline-username-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut key_bindings = KeyBindings::default();
+        let mut menu = test_menu(dir.to_str().unwrap(), &mut key_bindings);
+        menu.open_account(&key_bindings);
+        menu.offline_name_field
+            .set_value("Alex_Offline", f32::INFINITY, &|_| 0.0);
+        menu.focused_field = Some(0);
+        let submit = MenuInput {
+            enter: true,
+            ..Default::default()
+        };
+        let res = menu.build(W, H, &submit, &mut key_bindings, text_width);
+        assert!(matches!(
+            res.action,
+            MenuAction::OfflineUsername(ref name) if name == "Alex_Offline"
+        ));
+        assert_eq!(menu.username, "Alex_Offline");
+        assert!(matches!(menu.screen, Screen::Main));
+        assert_eq!(
+            super::saved_offline_username(&dir).as_deref(),
+            Some("Alex_Offline")
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -495,6 +495,12 @@ impl App {
         self.core.menu.restore_account();
     }
 
+    /// Restores a previously signed-in Microsoft account in the background
+    /// without locking the menu behind mandatory sign-in.
+    pub fn restore_saved_account(&mut self) {
+        self.core.menu.restore_account();
+    }
+
     #[cfg(feature = "test-harness")]
     pub fn with_harness(mut self, harness: Option<crate::harness::Harness>) -> Self {
         // A test window rarely has focus, so it must not pause on losing it.

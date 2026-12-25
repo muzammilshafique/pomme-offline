@@ -201,11 +201,19 @@ pub fn run(args: LaunchArgs, platform: Platform) {
         std::process::exit(headless::run(rd, play, user, version, &data_dirs, &rt));
     }
 
+    let cli_account =
+        args.username.is_some() || args.uuid.is_some() || args.access_token.is_some();
+    let launch_username = args
+        .username
+        .or_else(|| ui::menu::saved_offline_username(&data_dirs.game_dir));
+    let restore_microsoft =
+        !cli_account && ui::menu::should_restore_microsoft_account(&data_dirs.game_dir);
+
     let (user, require_account) = UserData::for_launch(
-        args.username,
+        launch_username,
         args.uuid,
         args.access_token,
-        cfg!(not(debug_assertions)),
+        false,
         cfg!(mobile),
     );
 
@@ -238,6 +246,8 @@ pub fn run(args: LaunchArgs, platform: Platform) {
     }
     if require_account {
         app.require_account();
+    } else if restore_microsoft {
+        app.restore_saved_account();
     }
     #[cfg(feature = "test-harness")]
     {

@@ -1,5 +1,28 @@
 # Third-Party Licenses
 
+## Pomme Offline Downstream Notice
+
+This distribution (**Pomme Offline**, <https://github.com/muzammilshafique/pomme-offline>) is a modified downstream build
+of **Pomme** (<https://github.com/PommeMC/Client> (`client-v0.2.16+26.3`)), licensed under the
+**GNU General Public License v3.0 or later (GPL-3.0-or-later)** (`LICENSE`), combined
+for integrated singleplayer support with **SteelMC**
+(<https://github.com/Steel-Foundation/SteelMC>), licensed under the
+**GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)**
+(`LICENSE-AGPL-3.0` and `third_party/SteelMC/LICENSE`), pursuant to GPLv3 Section 13.
+
+Downstream modifications applied (2026-12-25, GPLv3 Section 5 / AGPLv3 Section 5 notice):
+- Reused Pomme's offline development launch path in optimized release builds so local
+  usernames, singleplayer, and offline-mode multiplayer work without mandatory
+  Microsoft login, while preserving optional Microsoft authentication for online-mode
+  servers.
+- Added an in-menu offline username field persisted in user settings.
+- Disabled automatic self-overwriting from upstream `PommeMC/Client` releases and
+  isolated Windows installer identifiers so upstream updates cannot overwrite this
+  downstream client.
+
+No proprietary Minecraft code or assets are bundled with this source or binary
+distribution.
+
 ## Inspirateur/binary-greedy-meshing
 
 This project includes portions of code taken and modified from binary-greedy-meshing.

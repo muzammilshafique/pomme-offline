@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Pomme
-Comment=Minecraft client
+Name=Pomme Offline
+Comment=Minecraft client (Rust/Vulkan, offline & online support)
 Exec=pomme-client
 Icon=pomme
 Categories=Game;

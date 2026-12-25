@@ -161,6 +161,12 @@ struct Settings {
     /// The Direct Connect address, as it was when the screen last closed.
     #[serde(default)]
     last_server: String,
+    /// Persistent local username for offline/singleplayer sessions.
+    #[serde(default)]
+    offline_username: Option<String>,
+    /// Whether the user chose to stay signed in with a Microsoft account.
+    #[serde(default)]
+    restore_microsoft_account: bool,
 }
 
 fn default_fov() -> u32 {
@@ -377,6 +383,8 @@ impl Default for Settings {
             force_unicode_font: false,
             japanese_glyph_variants: default_japanese_glyph_variants(),
             last_server: String::new(),
+            offline_username: None,
+            restore_microsoft_account: false,
         }
     }
 }
@@ -385,6 +393,21 @@ impl Default for Settings {
 /// window would.
 pub(crate) fn saved_chunk_detail(game_dir: &Path) -> u32 {
     load_settings(game_dir).chunk_detail
+}
+
+pub(crate) fn saved_offline_username(game_dir: &Path) -> Option<String> {
+    load_settings(game_dir)
+        .offline_username
+        .filter(|name| is_valid_offline_username(name))
+}
+
+pub(crate) fn should_restore_microsoft_account(game_dir: &Path) -> bool {
+    load_settings(game_dir).restore_microsoft_account
+}
+
+pub(crate) fn is_valid_offline_username(name: &str) -> bool {
+    let trimmed = name.trim();
+    (1..=MAX_FRIEND).contains(&trimmed.len()) && trimmed.bytes().all(|b| (33..127).contains(&b))
 }
 
 fn load_settings(game_dir: &Path) -> Settings {
@@ -474,6 +497,8 @@ pub enum MenuAction {
         account: Option<pomme_auth::AuthAccount>,
         by_player: bool,
     },
+    /// Switch to a local offline username (saved in options).
+    OfflineUsername(String),
     /// Open the singleplayer world in this save folder.
     PlayWorld {
         folder: String,
@@ -1060,6 +1085,9 @@ pub struct MainMenu {
     pub reload_fonts: bool,
     pack_search: TextFieldState,
     debug_search: TextFieldState,
+    offline_username: Option<String>,
+    restore_microsoft_account: bool,
+    offline_name_field: TextFieldState,
 }
 
 /// Vanilla EditBox max lengths (UTF-16 units): server name uses the EditBox
@@ -1088,6 +1116,8 @@ impl MainMenu {
         let ping_results: PingResults = Default::default();
         let settings = load_settings(game_dir);
         *key_bindings = settings.key_bindings;
+        let mut offline_name_field = TextFieldState::new(MAX_FRIEND);
+        offline_name_field.set_value(&username, f32::INFINITY, &|_| 0.0);
         let mut menu = Self {
             action_binding: None,
             username,
@@ -1233,6 +1263,9 @@ impl MainMenu {
             reload_fonts: false,
             pack_search: TextFieldState::new(MAX_SEARCH),
             debug_search: TextFieldState::new(MAX_SEARCH),
+            offline_username: settings.offline_username,
+            restore_microsoft_account: settings.restore_microsoft_account,
+            offline_name_field,
         };
         // Saved on Bedrock but its files are gone: start on Default and pick
         // Bedrock again, which downloads them and then switches.
@@ -1314,6 +1347,33 @@ impl MainMenu {
         if self.account_gated() {
             self.set_screen(Screen::Account, key_bindings);
         }
+    }
+
+    pub(crate) fn preferred_offline_username(&self) -> Option<String> {
+        self.offline_username
+            .clone()
+            .filter(|name| is_valid_offline_username(name))
+    }
+
+    pub(crate) fn set_microsoft_signed_in(
+        &mut self,
+        signed_in: bool,
+        key_bindings: &KeyBindings,
+    ) {
+        self.restore_microsoft_account = signed_in;
+        self.save_settings(key_bindings);
+    }
+
+    pub(crate) fn save_offline_username(
+        &mut self,
+        username: String,
+        key_bindings: &KeyBindings,
+    ) {
+        self.offline_username = Some(username.clone());
+        self.restore_microsoft_account = false;
+        self.offline_name_field
+            .set_value(&username, f32::INFINITY, &|_| 0.0);
+        self.save_settings(key_bindings);
     }
 
     /// Sign-in is required and nobody is signed in yet.
@@ -1473,6 +1533,8 @@ impl MainMenu {
                 force_unicode_font: self.force_unicode_font,
                 japanese_glyph_variants: self.japanese_glyph_variants,
                 last_server: self.last_mp_ip.clone(),
+                offline_username: self.offline_username.clone(),
+                restore_microsoft_account: self.restore_microsoft_account,
             },
         )
         .is_err();
@@ -1835,6 +1897,11 @@ impl MainMenu {
         key_bindings: &mut KeyBindings,
         text_width_fn: impl Fn(&str, f32) -> f32,
     ) -> MainMenuResult {
+        if let Some(action) = self.take_completed_sign_in(key_bindings) {
+            let mut result = empty_result();
+            result.action = action;
+            return result;
+        }
         match self.screen {
             Screen::Main => {
                 let mut result =
@@ -1869,7 +1936,9 @@ impl MainMenu {
             Screen::Friends => {
                 self.build_friends(screen_w, screen_h, input, &text_width_fn, key_bindings)
             }
-            Screen::Account => self.build_account(screen_w, screen_h, input, key_bindings),
+            Screen::Account => {
+                self.build_account(screen_w, screen_h, input, &text_width_fn, key_bindings)
+            }
             Screen::ConfirmDelete(_) => {
                 self.build_confirm_delete(screen_w, screen_h, input, &text_width_fn, key_bindings)
             }

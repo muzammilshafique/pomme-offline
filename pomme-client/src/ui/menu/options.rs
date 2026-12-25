@@ -608,8 +608,8 @@ impl MainMenu {
         key_bindings: &KeyBindings,
     ) -> MainMenuResult {
         let mut rows = vec![OptRow::Pair("Performance...", "Shaders...")];
-        // Phones and tablets don't update themselves (`update::enabled`).
-        if cfg!(not(mobile)) {
+        // Phones, tablets, and downstream offline builds don't self-update from upstream.
+        if cfg!(not(mobile)) && option_env!("POMME_UPDATES_URL").is_some() {
             rows.push(OptRow::PairLeft("Updates..."));
         }
         let nav: &[(&str, Screen)] = &[

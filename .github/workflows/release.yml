@@ -1,0 +1,689 @@
+name: Downstream Release
+
+on:
+  schedule:
+    # Check upstream PommeMC/Client for new published stable releases every 30 minutes.
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Specific upstream stable client-v* tag to build (blank = latest published stable release)"
+        required: false
+        default: ""
+      force:
+        description: "Rebuild and republish even if this version was already published"
+        type: boolean
+        default: false
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  UPSTREAM_REPO: PommeMC/Client
+
+permissions:
+  contents: write
+
+# Never cancel an in-progress release build when the next 30-minute schedule fires.
+concurrency:
+  group: downstream-release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check upstream stable releases
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.resolve.outputs.should_release }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      mc_version: ${{ steps.resolve.outputs.mc_version }}
+      safe_version: ${{ steps.resolve.outputs.safe_version }}
+      upstream_sha: ${{ steps.resolve.outputs.upstream_sha }}
+      prev_tag: ${{ steps.resolve.outputs.prev_tag }}
+    steps:
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      - name: Check latest published stable upstream release
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+          FORCE_RELEASE: ${{ inputs.force }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          upstream_repo = os.environ["UPSTREAM_REPO"]
+          downstream_repo = os.environ["GITHUB_REPOSITORY"]
+          requested_tag = os.environ.get("REQUESTED_TAG", "").strip()
+          force_release = os.environ.get("FORCE_RELEASE", "false").lower() == "true"
+          github_output = os.environ["GITHUB_OUTPUT"]
+
+          def write_output(key: str, value: str) -> None:
+              with open(github_output, "a", encoding="utf-8") as fh:
+                  fh.write(f"{key}={value}\n")
+
+          def gh_json(endpoint: str):
+              out = subprocess.check_output(["gh", "api", endpoint], text=True)
+              return json.loads(out)
+
+          TAG_RE = re.compile(r"^client-v(\d+)\.(\d+)\.(\d+)(?:\+([0-9A-Za-z._-]+))?$")
+
+          def parse_client_tag(tag: str):
+              m = TAG_RE.match(tag)
+              if not m:
+                  return None
+              semver = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+              core = f"{m.group(1)}.{m.group(2)}.{m.group(3)}"
+              mc = m.group(4) or "unknown"
+              return semver, core, mc
+
+          upstream_releases = gh_json(f"repos/{upstream_repo}/releases?per_page=50")
+          stable = []
+          for rel in upstream_releases:
+              if rel.get("draft") or rel.get("prerelease"):
+                  continue
+              tag = rel.get("tag_name") or ""
+              parsed = parse_client_tag(tag)
+              if parsed is not None:
+                  stable.append((parsed[0], parsed[1], parsed[2], tag, rel))
+
+          if not stable:
+              sys.exit(f"::error::No published stable client-v* releases found in {upstream_repo}")
+
+          if requested_tag:
+              matches = [entry for entry in stable if entry[3] == requested_tag]
+              if not matches:
+                  sys.exit(
+                      f"::error::Requested tag {requested_tag!r} is not a published stable client-v* release in {upstream_repo}"
+                  )
+              selected = matches[0]
+          else:
+              selected = max(stable, key=lambda entry: entry[0])
+
+          _, version, mc_version, tag, _ = selected
+          safe_version = f"{version}-mc{mc_version}"
+
+          # Resolve the exact commit SHA of the upstream tag.
+          ls_remote = subprocess.check_output(
+              [
+                  "git",
+                  "ls-remote",
+                  "--tags",
+                  f"https://github.com/{upstream_repo}.git",
+                  f"refs/tags/{tag}",
+                  f"refs/tags/{tag}^{{}}",
+              ],
+              text=True,
+          ).splitlines()
+          sha_by_ref = {}
+          for line in ls_remote:
+              parts = line.split()
+              if len(parts) == 2:
+                  sha_by_ref[parts[1]] = parts[0]
+          upstream_sha = sha_by_ref.get(f"refs/tags/{tag}^{{}}") or sha_by_ref.get(f"refs/tags/{tag}")
+          if not upstream_sha:
+              sys.exit(f"::error::Tag {tag} not found in https://github.com/{upstream_repo}.git")
+
+          # Inspect already-published downstream releases (ignore drafts so an unfinished draft never blocks retry).
+          try:
+              downstream_releases = gh_json(f"repos/{downstream_repo}/releases?per_page=100")
+          except subprocess.CalledProcessError:
+              downstream_releases = []
+
+          published_tags = [
+              r.get("tag_name", "")
+              for r in downstream_releases
+              if not r.get("draft") and r.get("tag_name")
+          ]
+
+          if tag in published_tags and not force_release:
+              print(f"Upstream stable release {tag} ({upstream_sha}) is already published; skipping.")
+              write_output("should_release", "false")
+              sys.exit(0)
+
+          prev_candidates = []
+          for t in published_tags:
+              if t == tag:
+                  continue
+              p = parse_client_tag(t)
+              if p is not None:
+                  prev_candidates.append((p[0], t))
+          prev_tag = max(prev_candidates, key=lambda item: item[0])[1] if prev_candidates else ""
+
+          print(f"Selected upstream stable release: {tag} (commit {upstream_sha})")
+          write_output("should_release", "true")
+          write_output("tag", tag)
+          write_output("version", version)
+          write_output("mc_version", mc_version)
+          write_output("safe_version", safe_version)
+          write_output("upstream_sha", upstream_sha)
+          write_output("prev_tag", prev_tag)
+          PY
+
+  build:
+    name: Build & Test (${{ matrix.platform_id }})
+    needs: check
+    if: needs.check.outputs.should_release == 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform_id: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+            artifact: pomme-client
+            openal_classifier: natives-linux
+          - os: windows-latest
+            platform_id: windows-x64
+            target: x86_64-pc-windows-msvc
+            artifact: pomme-client.exe
+            openal_classifier: natives-windows
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout downstream automation
+        uses: actions/checkout@v7
+        with:
+          path: _downstream
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      - name: Fetch exact tagged upstream source & apply downstream patches
+        shell: bash
+        env:
+          UPSTREAM_TAG: ${{ needs.check.outputs.tag }}
+          EXPECTED_SHA: ${{ needs.check.outputs.upstream_sha }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          meta="${RUNNER_TEMP}/pomme-downstream-${GITHUB_RUN_ID}"
+          rm -rf "$meta"
+          mv _downstream "$meta"
+
+          git clone --branch "$UPSTREAM_TAG" --depth 1 --recurse-submodules \
+            "https://github.com/${UPSTREAM_REPO}.git" .
+
+          actual_sha="$(git rev-parse HEAD)"
+          if [ "$actual_sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::Fetched SHA ($actual_sha) does not match expected tag SHA ($EXPECTED_SHA)"
+            exit 1
+          fi
+
+          cp -R "$meta/downstream" ./downstream
+          cp "$meta/README.md" ./README.md
+          python downstream/apply.py . --repo-url "$REPO_URL" --upstream-tag "$UPSTREAM_TAG"
+
+          mkdir -p .github/workflows
+          cp -R "$meta/.github/workflows/." .github/workflows/
+
+      # Archive corresponding patched source + SteelMC submodule BEFORE Cargo runs so
+      # zero build-extracted Minecraft assets or compiled binaries are ever bundled.
+      - name: Archive corresponding patched source & licenses
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          SAFE_VERSION: ${{ needs.check.outputs.safe_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp LICENSE dist/LICENSE-GPL-3.0.txt
+          cp LICENSE-AGPL-3.0 dist/LICENSE-AGPL-3.0.txt
+          cp THIRD_PARTY_LICENSES.md dist/THIRD_PARTY_LICENSES.md
+
+          src_prefix="pomme-offline-${SAFE_VERSION}-source"
+          src_tar="dist/${src_prefix}.tar.gz"
+          stage_dir="${RUNNER_TEMP}/${src_prefix}"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir"
+
+          tar -cf - \
+            --exclude='./.git' \
+            --exclude='./dist' \
+            --exclude='./target' \
+            --exclude='./third_party/SteelMC/.git' \
+            . | tar -xf - -C "$stage_dir"
+
+          tar -C "$RUNNER_TEMP" -czf "$src_tar" "$src_prefix"
+          rm -rf "$stage_dir"
+
+          python - "$src_tar" "$src_prefix" <<'PY'
+          import sys
+          import tarfile
+
+          tar_path, prefix = sys.argv[1], sys.argv[2]
+          with tarfile.open(tar_path, "r:gz") as tf:
+              names = set(tf.getnames())
+
+          required = [
+              f"{prefix}/Cargo.toml",
+              f"{prefix}/LICENSE",
+              f"{prefix}/LICENSE-AGPL-3.0",
+              f"{prefix}/THIRD_PARTY_LICENSES.md",
+              f"{prefix}/README.md",
+              f"{prefix}/downstream/apply.py",
+              f"{prefix}/pomme-client/Cargo.toml",
+              f"{prefix}/third_party/SteelMC/Cargo.toml",
+              f"{prefix}/third_party/SteelMC/LICENSE",
+          ]
+          missing = [r for r in required if r not in names]
+          if missing:
+              sys.exit(f"::error::Source archive missing required files: {missing}")
+
+          forbidden = [
+              n for n in names
+              if "builtin_datapacks" in n
+              or (n.endswith(".jar") and not n.endswith("gradle-wrapper.jar"))
+          ]
+          if forbidden:
+              sys.exit(f"::error::Source archive contains forbidden files: {forbidden}")
+          print(f"Verified corresponding source archive {tar_path} ({len(names)} entries)")
+          PY
+
+      - name: Set up Rust, Vulkan SDK, and system libraries
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: release-${{ matrix.platform_id }}
+
+      - name: Pin SteelMC submodule revision
+        id: steel
+        shell: bash
+        run: echo "rev=$(git -C third_party/SteelMC rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache generated SteelMC source
+        uses: actions/cache@v6
+        with:
+          path: |
+            third_party/SteelMC/steel-core/src/behavior/generated
+            third_party/SteelMC/steel-core/src/entity/generated
+            third_party/SteelMC/steel-registry/src/generated
+            third_party/SteelMC/steel-utils/src/generated
+            third_party/SteelMC/steel-utils/build_assets
+            third_party/SteelMC/steel-worldgen/src/generated
+          key: steel-generated-${{ matrix.platform_id }}-${{ steps.steel.outputs.rev }}
+
+      - name: Run automated tests & lint checks (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          just ci-test
+          cargo clippy -p pomme-install -p pomme-auth --release --all-targets -- -D warnings
+          cargo clippy -p pomme-client --release --all-targets --no-default-features --features test-harness,cpu-bench -- -D warnings
+          cargo nextest run -p pomme-singleplayer --run-ignored all
+
+      - name: Run automated tests & lint checks (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo nextest run -p pomme-auth -p pomme-install
+          cargo nextest run -p pomme-client --no-default-features --lib
+          cargo clippy -p pomme-install -p pomme-auth --release --all-targets -- -D warnings
+
+      - name: Stage OpenAL Soft native library
+        shell: bash
+        run: |
+          python tools/fetch_openal.py openal \
+            --classifier "${{ matrix.openal_classifier }}" --require
+
+      - name: Build optimized release client
+        shell: bash
+        env:
+          POMME_RELEASE: ${{ needs.check.outputs.tag }}
+          POMME_EMBED_OPENAL: ${{ github.workspace }}/openal
+        run: cargo build -p pomme-client --release --target ${{ matrix.target }}
+
+      - name: Verify compiled release binary
+        shell: bash
+        env:
+          BIN_PATH: target/${{ matrix.target }}/release/${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          python - "$BIN_PATH" <<'PY'
+          import pathlib
+          import subprocess
+          import sys
+
+          bin_path = pathlib.Path(sys.argv[1])
+          if not bin_path.is_file() or bin_path.stat().st_size < 1_000_000:
+              sys.exit(f"::error::Release binary {bin_path} is missing or unexpectedly small")
+
+          data = bin_path.read_bytes()
+          if b"PommeMC/Client/releases" in data:
+              sys.exit("::error::Release binary still embeds upstream PommeMC/Client/releases updater URL")
+
+          # On Windows GUI subsystem binaries (`windows_subsystem = "windows"`), clap `--help`
+          # still exits 0 when stdout is piped.
+          proc = subprocess.run([str(bin_path), "--help"], capture_output=True, text=True, timeout=30)
+          if proc.returncode != 0:
+              sys.exit(f"::error::`{bin_path} --help` failed with code {proc.returncode}: {proc.stderr}")
+          if "--username" not in proc.stdout:
+              sys.exit(f"::error::Expected `--username` in `{bin_path} --help` output")
+          print(f"Verified release binary {bin_path} ({bin_path.stat().st_size} bytes)")
+          PY
+
+      - name: Package Linux x86-64 (AppImage and tar.gz)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          SAFE_VERSION: ${{ needs.check.outputs.safe_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist bundle
+          cp "target/${{ matrix.target }}/release/${{ matrix.artifact }}" bundle/
+
+          # 1. AppImage (reusing upstream packaging/linux.sh)
+          packaging/linux.sh bundle "$VERSION" "dist/pomme-offline-linux-x86_64.AppImage"
+          chmod +x "dist/pomme-offline-linux-x86_64.AppImage"
+          APPIMAGE_EXTRACT_AND_RUN=1 ./dist/pomme-offline-linux-x86_64.AppImage --help > /dev/null
+
+          # 2. tar.gz portable archive with binary, desktop integration, and GPL/AGPL licenses
+          pkg_dir="${RUNNER_TEMP}/pomme-offline-${SAFE_VERSION}-linux-x86_64"
+          rm -rf "$pkg_dir"
+          mkdir -p "$pkg_dir"
+          install -m 0755 "target/${{ matrix.target }}/release/pomme-client" "$pkg_dir/pomme-client"
+          install -m 0644 packaging/linux/pomme.desktop "$pkg_dir/pomme.desktop"
+          install -m 0644 pomme-client/assets/icon.png "$pkg_dir/pomme.png"
+          install -m 0644 LICENSE "$pkg_dir/LICENSE"
+          install -m 0644 LICENSE-AGPL-3.0 "$pkg_dir/LICENSE-AGPL-3.0"
+          install -m 0644 THIRD_PARTY_LICENSES.md "$pkg_dir/THIRD_PARTY_LICENSES.md"
+          install -m 0644 README.md "$pkg_dir/README.md"
+          tar -C "$RUNNER_TEMP" -czf "dist/pomme-offline-linux-x86_64.tar.gz" \
+            "pomme-offline-${SAFE_VERSION}-linux-x86_64"
+          rm -rf "$pkg_dir"
+
+      - name: Package Windows x64 (ZIP and Inno Setup installer)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          SAFE_VERSION: ${{ needs.check.outputs.safe_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force dist, bundle | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.artifact }}" bundle/
+
+          # 1. Portable Windows x64 ZIP including GPL/AGPL and OpenAL Soft licenses
+          $zipStage = Join-Path $env:RUNNER_TEMP "pomme-offline-$env:SAFE_VERSION-windows-x64"
+          if (Test-Path $zipStage) { Remove-Item -Recurse -Force $zipStage }
+          New-Item -ItemType Directory -Force $zipStage | Out-Null
+          Copy-Item "bundle/pomme-client.exe" $zipStage
+          Copy-Item "LICENSE" (Join-Path $zipStage "LICENSE.txt")
+          Copy-Item "LICENSE-AGPL-3.0" (Join-Path $zipStage "LICENSE-AGPL-3.0.txt")
+          Copy-Item "THIRD_PARTY_LICENSES.md" $zipStage
+          Copy-Item "README.md" $zipStage
+          Copy-Item "pomme-client/third-party/OpenAL-Soft-*.txt" $zipStage
+          Compress-Archive -Path "$zipStage/*" -DestinationPath "dist/pomme-offline-windows-x64.zip" -Force
+
+          # 2. Windows x64 Installer reusing upstream packaging/windows/pomme.iss
+          choco install innosetup --version=6.7.1 -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
+            "/DAppVersion=$env:VERSION" `
+            "/DBundle=$PWD\bundle" `
+            "/DOutDir=$PWD\dist" `
+            "/DOutName=pomme-offline-windows-x64-setup" `
+            packaging\windows\pomme.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload built artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.platform_id }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [check, build]
+    if: needs.check.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout downstream repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify artifacts and generate SHA-256 checksums
+        shell: bash
+        env:
+          SAFE_VERSION: ${{ needs.check.outputs.safe_version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          expected=(
+            "pomme-offline-linux-x86_64.AppImage"
+            "pomme-offline-linux-x86_64.tar.gz"
+            "pomme-offline-windows-x64.zip"
+            "pomme-offline-windows-x64-setup.exe"
+            "pomme-offline-${SAFE_VERSION}-source.tar.gz"
+            "LICENSE-GPL-3.0.txt"
+            "LICENSE-AGPL-3.0.txt"
+            "THIRD_PARTY_LICENSES.md"
+          )
+          for f in "${expected[@]}"; do
+            if [ ! -s "$f" ]; then
+              echo "::error::Missing or empty required release artifact: $f"
+              exit 1
+            fi
+          done
+
+          rm -f SHA256SUMS.txt
+          LC_ALL=C sha256sum "${expected[@]}" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Sync downstream branch and tag release commit
+        id: sync
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          SAFE_VERSION: ${{ needs.check.outputs.safe_version }}
+          UPSTREAM_SHA: ${{ needs.check.outputs.upstream_sha }}
+        run: |
+          set -euo pipefail
+          # Resolve the SteelMC submodule commit pinned by the upstream tag so the
+          # downstream branch stays synchronized automatically when upstream releases a new tag.
+          up_tmp="${RUNNER_TEMP}/upstream-gitlink"
+          rm -rf "$up_tmp"
+          git clone --branch "$TAG" --depth 1 --no-checkout \
+            "https://github.com/${UPSTREAM_REPO}.git" "$up_tmp"
+          steel_sha="$(git -C "$up_tmp" rev-parse HEAD:third_party/SteelMC)"
+          rm -rf "$up_tmp"
+
+          # Overlay the verified patched source tree onto the branch while preserving
+          # `.git`, `dist`, and the `third_party/SteelMC` submodule gitlink.
+          find . -mindepth 1 -maxdepth 1 \
+            ! -name '.git' ! -name 'dist' ! -name 'third_party' \
+            -exec rm -rf {} +
+          tar -xzf "dist/pomme-offline-${SAFE_VERSION}-source.tar.gz" \
+            --strip-components=1 \
+            --exclude="pomme-offline-${SAFE_VERSION}-source/third_party/SteelMC"
+
+          git add -A
+          git update-index --add --cacheinfo "160000,${steel_sha},third_party/SteelMC"
+
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Sync upstream ${TAG} (${UPSTREAM_SHA:0:10}) with Pomme Offline patches"
+            git push origin HEAD:main
+          fi
+
+          target_sha="$(git rev-parse HEAD)"
+          echo "target_sha=${target_sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release notes and changelog
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.version }}
+          MC_VERSION: ${{ needs.check.outputs.mc_version }}
+          SAFE_VERSION: ${{ needs.check.outputs.safe_version }}
+          UPSTREAM_SHA: ${{ needs.check.outputs.upstream_sha }}
+          PREV_TAG: ${{ needs.check.outputs.prev_tag }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          upstream_repo = os.environ["UPSTREAM_REPO"]
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          mc_version = os.environ["MC_VERSION"]
+          safe_version = os.environ["SAFE_VERSION"]
+          upstream_sha = os.environ["UPSTREAM_SHA"]
+          prev_tag = os.environ["PREV_TAG"]
+          repo_url = os.environ["REPO_URL"]
+
+          rel = json.loads(
+              subprocess.check_output(
+                  ["gh", "api", f"repos/{upstream_repo}/releases/tags/{tag}"],
+                  text=True,
+              )
+          )
+          upstream_body = (rel.get("body") or "").strip()
+          if not upstream_body:
+              upstream_body = f"See upstream release: https://github.com/{upstream_repo}/releases/tag/{tag}"
+
+          checksums = pathlib.Path("dist/SHA256SUMS.txt").read_text(encoding="utf-8").strip()
+
+          compare_line = ""
+          if prev_tag:
+              compare_line = (
+                  f"- **Upstream diff since `{prev_tag}`**: "
+                  f"https://github.com/{upstream_repo}/compare/{prev_tag}...{tag}\n"
+              )
+
+          notes = f"""## Pomme Offline `{tag}` (Minecraft {mc_version})
+
+          Automated downstream release built from exact upstream stable tag [`{tag}`](https://github.com/{upstream_repo}/releases/tag/{tag}) (commit [`{upstream_sha[:12]}`](https://github.com/{upstream_repo}/commit/{upstream_sha})).
+
+          ### Downstream Changes
+          - **Local & Offline Play Without Mandatory Login**: Reuses Pomme's offline launch support in full `--release` native Rust/Vulkan builds—play singleplayer (embedded SteelMC) and `online-mode=false` multiplayer servers immediately without a Microsoft login gate.
+          - **In-Menu & CLI Local Usernames**: Set a persistent local username directly from the **Account** button on the title screen, or pass `--username <Name>` on the command line.
+          - **Full Online-Mode Server Authentication Preserved**: Sign in with a Microsoft account at any time from the **Account** screen to join `online-mode=true` servers with full Mojang session authentication, profile keys, and skins.
+          - **Upstream Update Isolation**: Disables automatic self-overwriting from `PommeMC/Client` releases and isolates Windows installer identifiers so upstream updates cannot overwrite your downstream client.
+
+          ### Downloads & Quick Install
+
+          #### Arch Linux / Linux x86-64
+          - **AppImage** (`pomme-offline-linux-x86_64.AppImage` — static type2 runtime, no `libfuse2` needed):
+            ```bash
+            chmod +x pomme-offline-linux-x86_64.AppImage
+            ./pomme-offline-linux-x86_64.AppImage
+            ```
+          - **Portable Tarball** (`pomme-offline-linux-x86_64.tar.gz`):
+            ```bash
+            tar -xzf pomme-offline-linux-x86_64.tar.gz
+            ./pomme-offline-{safe_version}-linux-x86_64/pomme-client
+            ```
+
+          #### Windows x64
+          - **Installer**: Run `pomme-offline-windows-x64-setup.exe` (if SmartScreen appears on unsigned builds, click **More info → Run anyway**).
+          - **Portable ZIP**: Extract `pomme-offline-windows-x64.zip` and run `pomme-client.exe`.
+
+          ### Upstream Changelog (`{upstream_repo}` `{tag}`)
+          {compare_line}> Upstream release: https://github.com/{upstream_repo}/releases/tag/{tag}
+
+          {upstream_body}
+
+          ---
+
+          ### SHA-256 Checksums (`SHA256SUMS.txt`)
+          Verify on Linux with `sha256sum --ignore-missing -c SHA256SUMS.txt`:
+          ```text
+          {checksums}
+          ```
+
+          ### Licensing & Corresponding Source
+          - **Client License**: GNU General Public License v3.0 or later (`LICENSE-GPL-3.0.txt`), upstream copyright [PommeMC](https://github.com/PommeMC/Client).
+          - **Integrated Singleplayer (`SteelMC`) License**: GNU Affero General Public License v3.0 or later (`LICENSE-AGPL-3.0.txt`), upstream copyright [Steel-Foundation](https://github.com/Steel-Foundation/SteelMC), combined under GPLv3 Section 13.
+          - **Third-Party Notices**: `THIRD_PARTY_LICENSES.md` (including LGPLv2 OpenAL Soft, MIT, and Apache-2.0 notices).
+          - **Corresponding Source**: `pomme-offline-{safe_version}-source.tar.gz` contains the exact patched Rust workspace, `third_party/SteelMC` submodule source, and `downstream/apply.py` used to build these binaries, with **no proprietary Minecraft code or assets bundled** (game assets are downloaded directly from Mojang on first launch or read from an existing `.minecraft` directory).
+          """
+          # Dedent the block cleanly while preserving code fences.
+          lines = [line[10:] if line.startswith("          ") else line for line in notes.splitlines()]
+          pathlib.Path("RELEASE_NOTES.md").write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+          PY
+
+      - name: Atomically publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          TARGET_SHA: ${{ steps.sync.outputs.target_sha }}
+          FORCE_RELEASE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          # Remove any stale unpublished draft (or existing release when force=true) before creating the new draft.
+          if existing_json="$(gh release view "$TAG" --json isDraft 2>/dev/null)"; then
+            is_draft="$(python -c 'import json,sys; print(str(json.loads(sys.argv[1])["isDraft"]).lower())' "$existing_json")"
+            if [ "$is_draft" = "true" ] || [ "${FORCE_RELEASE}" = "true" ]; then
+              gh release delete "$TAG" --cleanup-tag --yes
+            else
+              echo "Release $TAG is already published and force!=true; skipping."
+              exit 0
+            fi
+          fi
+
+          # Create as draft first so partially uploaded releases are never publicly visible.
+          gh release create "$TAG" dist/* \
+            --draft \
+            --target "$TARGET_SHA" \
+            --title "Pomme Offline ${TAG}" \
+            --notes-file RELEASE_NOTES.md
+
+          # Verify all 9 assets uploaded completely before flipping draft -> published.
+          python - "$TAG" <<'PY'
+          import json
+          import pathlib
+          import subprocess
+          import sys
+
+          tag = sys.argv[1]
+          local_files = {p.name: p.stat().st_size for p in pathlib.Path("dist").iterdir() if p.is_file()}
+          if len(local_files) != 9:
+              sys.exit(f"::error::Expected 9 local dist files, found {len(local_files)}: {sorted(local_files)}")
+
+          rel = json.loads(
+              subprocess.check_output(
+                  ["gh", "release", "view", tag, "--json", "assets,isDraft"],
+                  text=True,
+              )
+          )
+          uploaded = {a["name"]: a["size"] for a in rel.get("assets", [])}
+          for name, size in local_files.items():
+              if uploaded.get(name) != size:
+                  sys.exit(
+                      f"::error::Asset {name} mismatch on draft release (expected {size} bytes, got {uploaded.get(name)})"
+                  )
+          print(f"Verified all {len(uploaded)} assets uploaded to draft release {tag}")
+          PY
+
+          gh release edit "$TAG" --draft=false --latest

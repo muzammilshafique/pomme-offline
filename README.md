@@ -1,124 +1,124 @@
+# Pomme Offline
+
 <p align="center">
-  <h1 align="center">Pomme</h1>
-  <p align="center">A high-performance Minecraft: Java Edition client, written from scratch in Rust and Vulkan</p>
-  <p align="center">
-    <a href="https://github.com/PommeMC/Client/actions/workflows/ci.yml"><img src="https://github.com/PommeMC/Client/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-    <img src="https://img.shields.io/badge/Minecraft-1.20%20to%2026.3-5D9C3F" alt="Minecraft 1.20 to 26.3">
-    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2A2470" alt="Windows, macOS and Linux">
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0 license"></a>
-  </p>
-  <p align="center">
-    <a href="#download"><b>Download</b></a> · <a href="https://pomme.rs"><b>Website</b></a> · <a href="https://discord.gg/ucBA55bHPR"><b>Discord</b></a> · <a href="./BUILDING.md"><b>Build from source</b></a> · <a href="./CONTRIBUTING.md"><b>Contributing</b></a>
-  </p>
+  <a href="https://github.com/muzammilshafique/pomme-offline/actions/workflows/release.yml"><img src="https://github.com/muzammilshafique/pomme-offline/actions/workflows/release.yml/badge.svg" alt="Downstream Release"></a>
+  <a href="https://github.com/muzammilshafique/pomme-offline/releases/latest"><img src="https://img.shields.io/github/v/release/muzammilshafique/pomme-offline?label=latest%20release" alt="Latest Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0%20%2F%20AGPL--3.0-blue" alt="GPL-3.0 / AGPL-3.0"></a>
 </p>
+
+An automated downstream build of [**Pomme**](https://github.com/PommeMC/Client) — a high-performance Minecraft: Java Edition client written from scratch in **Rust** and **Vulkan** (supporting servers from **1.20 through 26.3** and embedded singleplayer via [**SteelMC**](https://github.com/Steel-Foundation/SteelMC)) — configured to allow **local/offline usernames, singleplayer, and offline-mode multiplayer without mandatory Microsoft sign-in**, while preserving full Microsoft authentication for online-mode servers.
+
+> **Upstream attribution:** All core rendering, protocol translation, physics, UI, and singleplayer engineering are the work of [PommeMC/Client](https://github.com/PommeMC/Client) and [Steel-Foundation/SteelMC](https://github.com/Steel-Foundation/SteelMC). This repository maintains a minimal automated downstream patch ([`downstream/apply.py`](downstream/apply.py)) and release pipeline. No proprietary Minecraft code or game assets are bundled.
 
 ---
 
-Pomme contains no Mojang code, and joins vanilla servers from 1.20 through 26.3.
+## Key Downstream Differences
 
-<p align="center">
-  <img width="100%" alt="Pomme, a Minecraft client written from scratch in Rust, next to a landscape captured in Pomme." src="https://pomme.rs/og.jpg" />
-</p>
+1. **No Mandatory Microsoft Login Gate**: Reuses Pomme's existing offline development launch support inside full `--release` optimized native Rust/Vulkan builds (`mimalloc`, precompiled SPIR-V shaders, no debug validation layers).
+2. **In-Menu & CLI Local Usernames**:
+   - **In-Menu**: Click the **Account** (person) icon on the title screen, enter any 1–16 character username, and press **Enter** or click **Set Username**. Your offline username is persisted in `options.json` and uses vanilla `OfflinePlayer:<username>` UUIDs.
+   - **CLI**: Launch with `--username <Name>` (and optionally `--uuid <UUID>`) to override the session username from the terminal.
+3. **Singleplayer & Offline-Mode Multiplayer**: Create and play singleplayer worlds (powered by embedded SteelMC) or connect to `online-mode=false` LAN/multiplayer servers immediately.
+4. **Online-Mode Multiplayer Preserved**: Click **Account → Sign In** at any time to authenticate with a Microsoft account that owns Minecraft: Java Edition and join `online-mode=true` servers with Mojang session auth, profile keys, and skins.
+5. **Upstream Update Isolation**: Disables automatic self-overwriting from `PommeMC/Client` releases and uses a distinct Windows Inno Setup `AppId` and install directory (`%LOCALAPPDATA%\Programs\PommeOffline`) so upstream updates or installers never overwrite this client.
+6. **Automated 30-Minute Upstream Release Sync**: [`.github/workflows/release.yml`](.github/workflows/release.yml) polls `PommeMC/Client` every 30 minutes for new published stable `client-v*` releases, fetches the exact tagged upstream source and submodules, applies [`downstream/apply.py`](downstream/apply.py), runs automated unit/integration tests, and atomically publishes verified releases.
 
-## Download
+---
 
-Get Pomme from the [latest release](https://github.com/PommeMC/Client/releases/latest):
+## Installation
 
-- **Windows x64**: `pomme-client-windows-x64-setup.exe`
-- **macOS (Apple Silicon)**: `pomme-client-macos-arm64.dmg`, then drag Pomme to Applications
-- **Linux x64**: `pomme-client-linux-x64-gnu.AppImage`
+Download the latest verified builds from [**Releases**](https://github.com/muzammilshafique/pomme-offline/releases/latest):
 
-Or get the right build for your system from [pomme.rs](https://pomme.rs/#download).
+| Platform | Artifact | Format |
+| --- | --- | --- |
+| **Linux x86-64** | `pomme-offline-linux-x86_64.AppImage` | Self-contained AppImage (static type2 runtime; no `libfuse2` required) |
+| **Linux x86-64** | `pomme-offline-linux-x86_64.tar.gz` | Portable tarball (`pomme-client`, `.desktop`, icon, licenses) |
+| **Windows x64** | `pomme-offline-windows-x64-setup.exe` | Per-user Inno Setup installer |
+| **Windows x64** | `pomme-offline-windows-x64.zip` | Portable ZIP archive |
+| **Source** | `pomme-offline-<version>-source.tar.gz` | Complete corresponding patched source (including `SteelMC` submodule) |
 
-It signs you in with your Microsoft account and keeps itself up to date. You
-need to own Minecraft: Java Edition. The builds aren't signed yet, so the first
-launch needs one extra step, described in the release notes.
+### Arch Linux
 
-Early Android and iOS builds build from source: see [BUILDING.md](./BUILDING.md).
+Ensure you have working Vulkan drivers installed for your GPU (plus `alsa-lib` for audio):
 
-## Why Pomme?
+```bash
+# Pick the Vulkan ICD matching your GPU:
+#   AMD:    sudo pacman -S vulkan-icd-loader vulkan-radeon alsa-lib
+#   Intel:  sudo pacman -S vulkan-icd-loader vulkan-intel alsa-lib
+#   NVIDIA: sudo pacman -S vulkan-icd-loader nvidia-utils alsa-lib
+```
 
-- **No JVM**: a native binary, so there's no Java to install or tune.
-- **Vanilla behaviour**: physics, rendering, menus and networking are ported line
-  by line from the decompiled game, and checked against it.
-- **Tested against real servers**: scripted [in-game tests](./tests/ingame/README.md)
-  run the client against a vanilla 26.3 server and screenshot the results, with
-  the [latest results](https://pomme.rs/parity) published on pomme.rs.
-- **Many versions, one client**: per-version protocol tables are generated from
-  each version's decompiled source, and other versions are translated to 26.3.
+#### Option A: AppImage (Recommended)
 
-> [!WARNING]
-> Pomme is in active development. Expect missing features and bugs, and please
-> report them in [Issues](https://github.com/PommeMC/Client/issues) or on Discord.
+```bash
+curl -fLO https://github.com/muzammilshafique/pomme-offline/releases/latest/download/pomme-offline-linux-x86_64.AppImage
+curl -fLO https://github.com/muzammilshafique/pomme-offline/releases/latest/download/SHA256SUMS.txt
+sha256sum --ignore-missing -c SHA256SUMS.txt
 
-## Features
+chmod +x pomme-offline-linux-x86_64.AppImage
+./pomme-offline-linux-x86_64.AppImage
+```
 
-<p align="center">
-  <img width="100%" alt="Pomme flying over a jungle" src="https://github.com/user-attachments/assets/c35e717e-3535-4f4f-9539-9e62dd482e04" />
-</p>
+#### Option B: Portable `.tar.gz`
 
-- **Rendering**: chunk meshing, GPU frustum and cave-occlusion culling, smooth lighting, water and lava, mobs with skins, particles, weather, clouds and sky
-- **Singleplayer**: worlds run on [SteelMC](https://github.com/Steel-Foundation/SteelMC), a Rust server embedded in the client
-- **Audio**: vanilla sound events, music and subtitles through OpenAL Soft
-- **Resource packs**: local and server-sent packs, applied live
-- **Inventories**: survival and creative inventories, crafting, furnaces, anvils, enchanting, chests, bundles and the recipe book
-- **Controls**: rebindable keys and controllers on desktop, touch controls on phones
-- **Friends**: the Minecraft friends list, requests and who's online
-- **Updates**: installs per platform and keeps itself up to date
+```bash
+curl -fLO https://github.com/muzammilshafique/pomme-offline/releases/latest/download/pomme-offline-linux-x86_64.tar.gz
+curl -fLO https://github.com/muzammilshafique/pomme-offline/releases/latest/download/SHA256SUMS.txt
+sha256sum --ignore-missing -c SHA256SUMS.txt
 
-<details>
-<summary>Everything else</summary>
+tar -xzf pomme-offline-linux-x86_64.tar.gz
+./pomme-offline-*-linux-x86_64/pomme-client
+```
 
-- Vanilla-exact movement, collision, swimming and drowning
-- Block entities, dropped items, block overlays and hand animation
-- HUD and menus: health, hunger, air, status effects, hotbar, boss bars, titles, waypoints, advancement toasts, player list, F3 debug, chat, pause menu, options, server list, world list
-- Create, edit and delete singleplayer worlds from the menu
-- Microsoft sign-in from the menu, with tokens stored in the OS keyring
-- Secure chat: signed messages, as vanilla sends them
-- Discord presence for the menu, servers and worlds
+### Windows x64
 
-</details>
+1. Download `pomme-offline-windows-x64-setup.exe` (installer) or `pomme-offline-windows-x64.zip` (portable) and `SHA256SUMS.txt` from [Releases](https://github.com/muzammilshafique/pomme-offline/releases/latest).
+2. Optional PowerShell checksum verification:
+   ```powershell
+   (Get-FileHash .\pomme-offline-windows-x64-setup.exe -Algorithm SHA256).Hash.ToLower()
+   Get-Content .\SHA256SUMS.txt
+   ```
+3. Launch the installer or `pomme-client.exe` (builds are unsigned; if Windows SmartScreen prompts on first launch, choose **More info → Run anyway**).
 
-## Building from source
+---
 
-See [BUILDING.md](./BUILDING.md) for building the client, running
-the client standalone, and the development commands.
+## Usage & Game Assets
 
-## Contributing
+- **First Launch (Assets)**: Pomme Offline ships **zero proprietary Minecraft assets**. On first launch, it automatically downloads the required vanilla asset objects from Mojang's CDN into `~/.local/share/pomme` (Linux) or `%LOCALAPPDATA%\Pomme` (Windows), or you can point `--assets-dir` and `--versions-dir` at an existing installation (see [`BUILDING.md`](BUILDING.md)).
+- **Changing Offline Username**:
+  - From the title screen, click the **Account** icon, type your desired username, and click **Set Username** (or press **Enter**).
+  - Or launch from the command line:
+    ```bash
+    ./pomme-offline-linux-x86_64.AppImage --username YourName
+    ```
+- **Joining Online-Mode Servers**:
+  - Click the **Account** icon → **Sign In** to authenticate via your browser with a Microsoft account that owns Minecraft: Java Edition. Click **Sign Out** at any time to return to offline mode.
 
-Contributions are welcome.
-Please open an issue first to discuss what you'd like to change, or pick up a
-[good first issue](https://github.com/PommeMC/Client/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22),
-and see [CONTRIBUTING.md](./CONTRIBUTING.md) for the workflow.
+---
 
-## License
+## Building From Source
 
-Pomme is licensed under the [GNU General Public License v3.0 or later](./LICENSE)
-(GPL-3.0-or-later). Copyright (C) 2026 Purdze.
+Clone with submodules (required for `third_party/SteelMC`):
 
-`pomme-singleplayer` links [SteelMC](./third_party/SteelMC) and is therefore
-AGPL-3.0-or-later. The [allocator crate](./pomme-gpu-allocator) is MIT, a port
-of the [gpu-allocator crate](https://github.com/Traverse-Research/gpu-allocator)
-by Traverse Research. See
-[THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) for the other third-party code.
+```bash
+git clone --recurse-submodules https://github.com/muzammilshafique/pomme-offline.git
+cd pomme-offline
 
-Pomme is not affiliated with or endorsed by Mojang Studios or Microsoft.
-Minecraft is a trademark of Mojang Studios.
+# Re-verify downstream patches (idempotent)
+python3 downstream/apply.py .
 
-## Community
+# Stage OpenAL Soft native library and build optimized release binary
+python3 tools/fetch_openal.py openal --require
+POMME_EMBED_OPENAL="$PWD/openal" cargo build -p pomme-client --release
+```
 
-[![Discord](https://img.shields.io/discord/1483578136544280618?color=5865F2&label=Discord&logo=discord&logoColor=white)](https://discord.gg/ucBA55bHPR)
-[![Sponsor](https://img.shields.io/badge/Sponsor-Purdze-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/Purdze)
+Requires the Rust nightly toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml), the Vulkan SDK (`shaderc`), `cmake`, and on Linux `libvulkan`, `libxkbcommon`, `wayland`, `alsa-lib`, `systemd-libs` (`libudev`), and `dbus`. See [`BUILDING.md`](BUILDING.md) for detailed platform prerequisites.
 
-<details>
-<summary>Star history</summary>
+---
 
-<a href="https://www.star-history.com/?repos=PommeMC%2FClient&type=date&logscale=&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=PommeMC/Client&type=date&theme=dark&logscale&legend=top-left&sealed_token=r7ib_n7xrIE4aUaRqlz9KCFjr5-Cpocxw6LPtk06-CcFfxLAEjzgPfz5bSzzGcSnbhRnkbN6KwRem4jwXnRJzcsuZYIZX5tyIAmYKFIc60c_2HBXRhGHA4rlvmyr2MXfeZDe2thqz-maf8Tdh5FxHAWJUFflGQP1JjoIfbyUZ0GW6pMxxJ8qfga5eta0" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=PommeMC/Client&type=date&logscale&legend=top-left&sealed_token=r7ib_n7xrIE4aUaRqlz9KCFjr5-Cpocxw6LPtk06-CcFfxLAEjzgPfz5bSzzGcSnbhRnkbN6KwRem4jwXnRJzcsuZYIZX5tyIAmYKFIc60c_2HBXRhGHA4rlvmyr2MXfeZDe2thqz-maf8Tdh5FxHAWJUFflGQP1JjoIfbyUZ0GW6pMxxJ8qfga5eta0" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=PommeMC/Client&type=date&logscale&legend=top-left&sealed_token=r7ib_n7xrIE4aUaRqlz9KCFjr5-Cpocxw6LPtk06-CcFfxLAEjzgPfz5bSzzGcSnbhRnkbN6KwRem4jwXnRJzcsuZYIZX5tyIAmYKFIc60c_2HBXRhGHA4rlvmyr2MXfeZDe2thqz-maf8Tdh5FxHAWJUFflGQP1JjoIfbyUZ0GW6pMxxJ8qfga5eta0" />
- </picture>
-</a>
+## License & Attribution
 
-</details>
+- **Pomme Client**: Licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [`LICENSE`](LICENSE). Upstream project: <https://github.com/PommeMC/Client>.
+- **Integrated Singleplayer (`pomme-singleplayer` / `SteelMC`)**: Licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** — see [`LICENSE-AGPL-3.0`](LICENSE-AGPL-3.0) and `third_party/SteelMC/LICENSE`, combined with the GPL-3.0-or-later client pursuant to GPLv3 Section 13. Upstream project: <https://github.com/Steel-Foundation/SteelMC>.
+- **Third-Party Notices**: See [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) for downstream modification notices (GPLv3 §5 / AGPLv3 §5) and embedded/third-party component licenses (including OpenAL Soft under LGPLv2).
+- **Disclaimer**: Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft. Not an official PommeMC release; please do not report downstream offline-patch issues to the upstream PommeMC issue tracker.
