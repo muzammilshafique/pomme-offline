@@ -1183,6 +1183,14 @@ def patch_licensing_and_cleanup(root: Path, repo_url: str, upstream_tag: str | N
         )
         third_party.write_text(tp_text, encoding="utf-8")
 
+    # Ensure local/CI staging directories are git-ignored.
+    gitignore = root / ".gitignore"
+    gi_text = gitignore.read_text(encoding="utf-8").replace("\r\n", "\n")
+    for entry in ["/dist", "/bundle", "/openal"]:
+        if entry not in gi_text.splitlines():
+            gi_text = gi_text.rstrip("\n") + f"\n{entry}\n"
+    gitignore.write_text(gi_text, encoding="utf-8")
+
     # Remove upstream-only GitHub workflows/dependabot so upstream schedules or PR bots
     # never run in the downstream repository, while preserving `.github/actions/setup-rust`.
     for rel in [

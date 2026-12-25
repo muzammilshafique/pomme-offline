@@ -461,16 +461,17 @@ jobs:
       - name: Download all build artifacts
         uses: actions/download-artifact@v8
         with:
-          path: dist
+          path: ${{ runner.temp }}/release-dist
           merge-multiple: true
 
       - name: Verify artifacts and generate SHA-256 checksums
         shell: bash
         env:
           SAFE_VERSION: ${{ needs.check.outputs.safe_version }}
+          DIST_DIR: ${{ runner.temp }}/release-dist
         run: |
           set -euo pipefail
-          cd dist
+          cd "$DIST_DIR"
           expected=(
             "pomme-offline-linux-x86_64.AppImage"
             "pomme-offline-linux-x86_64.tar.gz"
@@ -501,6 +502,7 @@ jobs:
           TAG: ${{ needs.check.outputs.tag }}
           SAFE_VERSION: ${{ needs.check.outputs.safe_version }}
           UPSTREAM_SHA: ${{ needs.check.outputs.upstream_sha }}
+          DIST_DIR: ${{ runner.temp }}/release-dist
         run: |
           set -euo pipefail
           # Resolve the SteelMC submodule commit pinned by the upstream tag so the
@@ -513,11 +515,11 @@ jobs:
           rm -rf "$up_tmp"
 
           # Overlay the verified patched source tree onto the branch while preserving
-          # `.git`, `dist`, and the `third_party/SteelMC` submodule gitlink.
+          # `.git` and the `third_party/SteelMC` submodule gitlink.
           find . -mindepth 1 -maxdepth 1 \
-            ! -name '.git' ! -name 'dist' ! -name 'third_party' \
+            ! -name '.git' ! -name 'third_party' \
             -exec rm -rf {} +
-          tar -xzf "dist/pomme-offline-${SAFE_VERSION}-source.tar.gz" \
+          tar -xzf "${DIST_DIR}/pomme-offline-${SAFE_VERSION}-source.tar.gz" \
             --strip-components=1 \
             --exclude="pomme-offline-${SAFE_VERSION}-source/third_party/SteelMC"
 
@@ -545,6 +547,7 @@ jobs:
           UPSTREAM_SHA: ${{ needs.check.outputs.upstream_sha }}
           PREV_TAG: ${{ needs.check.outputs.prev_tag }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          DIST_DIR: ${{ runner.temp }}/release-dist
         run: |
           python - <<'PY'
           import json
@@ -560,6 +563,7 @@ jobs:
           upstream_sha = os.environ["UPSTREAM_SHA"]
           prev_tag = os.environ["PREV_TAG"]
           repo_url = os.environ["REPO_URL"]
+          dist_dir = pathlib.Path(os.environ["DIST_DIR"])
 
           rel = json.loads(
               subprocess.check_output(
@@ -571,7 +575,7 @@ jobs:
           if not upstream_body:
               upstream_body = f"See upstream release: https://github.com/{upstream_repo}/releases/tag/{tag}"
 
-          checksums = pathlib.Path("dist/SHA256SUMS.txt").read_text(encoding="utf-8").strip()
+          checksums = (dist_dir / "SHA256SUMS.txt").read_text(encoding="utf-8").strip()
 
           compare_line = ""
           if prev_tag:
@@ -639,6 +643,7 @@ jobs:
           TAG: ${{ needs.check.outputs.tag }}
           TARGET_SHA: ${{ steps.sync.outputs.target_sha }}
           FORCE_RELEASE: ${{ inputs.force }}
+          DIST_DIR: ${{ runner.temp }}/release-dist
         run: |
           set -euo pipefail
           # Remove any stale unpublished draft (or existing release when force=true) before creating the new draft.
@@ -653,21 +658,21 @@ jobs:
           fi
 
           # Create as draft first so partially uploaded releases are never publicly visible.
-          gh release create "$TAG" dist/* \
+          gh release create "$TAG" "${DIST_DIR}"/* \
             --draft \
             --target "$TARGET_SHA" \
             --title "Pomme Offline ${TAG}" \
             --notes-file RELEASE_NOTES.md
 
           # Verify all 9 assets uploaded completely before flipping draft -> published.
-          python - "$TAG" <<'PY'
+          python - "$TAG" "$DIST_DIR" <<'PY'
           import json
           import pathlib
           import subprocess
           import sys
 
-          tag = sys.argv[1]
-          local_files = {p.name: p.stat().st_size for p in pathlib.Path("dist").iterdir() if p.is_file()}
+          tag, dist_dir = sys.argv[1], pathlib.Path(sys.argv[2])
+          local_files = {p.name: p.stat().st_size for p in dist_dir.iterdir() if p.is_file()}
           if len(local_files) != 9:
               sys.exit(f"::error::Expected 9 local dist files, found {len(local_files)}: {sorted(local_files)}")
 
